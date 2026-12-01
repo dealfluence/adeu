@@ -422,6 +422,142 @@
         }
     </style>
     <script id="marked-script">[[marked_js_code | safe]]</script>
+    <script id="adeu-safe-markdown">
+        // Document text is untrusted: a .docx can carry `<img src=x onerror=...>`
+        // or `[x](javascript:...)` as literal prose, and script running in this
+        // frame can reach the host's tools/call bridge. Markdown is rendered
+        // through two independent layers:
+        //  1. marked never emits author-controlled markup. Raw HTML renders as
+        //     visible text, links must be http(s), mailto or relative, images
+        //     show their alt text, and every attribute is escaped here (marked 15
+        //     leaves image alt text unescaped).
+        //  2. The HTML is parsed into an inert <template>, pruned to the elements
+        //     and attributes marked itself produces, and the nodes are moved into
+        //     the page. They are never serialised again, so there is no
+        //     parse-serialise-parse round trip for mutation XSS to exploit.
+        window.AdeuMarkdown = (function () {
+            "use strict";
+
+            function escapeHtml(value) {
+                return String(value ?? "")
+                    .replace(/&/g, "&amp;")
+                    .replace(/</g, "&lt;")
+                    .replace(/>/g, "&gt;")
+                    .replace(/"/g, "&quot;")
+                    .replace(/'/g, "&#039;");
+            }
+
+            const SAFE_URL_PROTOCOLS = ["http:", "https:", "mailto:"];
+
+            // `raw` when it may go in an href, else null. Judged by the WHATWG URL
+            // parser, the one the browser applies to the attribute, so "java\tscript:"
+            // or " JAVASCRIPT:" is seen as the browser sees it. Relative and
+            // #fragment links (Adeu's cross-references) resolve to the https base.
+            function safeUrl(raw) {
+                if (typeof raw !== "string") return null;
+                try {
+                    const url = new URL(raw, "https://adeu.invalid/");
+                    return SAFE_URL_PROTOCOLS.includes(url.protocol) ? raw : null;
+                } catch (e) {
+                    return null;
+                }
+            }
+
+            const renderer = {
+                // A paragraph that looks like HTML (`<Party Name>`) is still prose.
+                html(token) {
+                    const text = escapeHtml(token.text);
+                    return token.block ? "<p>" + text + "</p>\n" : text;
+                },
+                // After an inline <pre>, <code>, <kbd> or <script> tag, marked flags
+                // the following text as already escaped and emits it verbatim.
+                text(token) {
+                    if (!token.tokens && token.escaped) return escapeHtml(token.text);
+                    return false; // marked's own renderer, which escapes
+                },
+                link(token) {
+                    const label = this.parser.parseInline(token.tokens);
+                    const href = safeUrl(token.href);
+                    if (href === null) return label;
+                    const title = token.title ? ' title="' + escapeHtml(token.title) + '"' : "";
+                    return '<a href="' + escapeHtml(href) + '"' + title + ">" + label + "</a>";
+                },
+                // Adeu projects pictures as ![alt](docx-image:N), which no browser can
+                // load, and a remote image would tell a third party the file was read.
+                image(token) {
+                    return escapeHtml(token.text);
+                },
+            };
+
+            // Everything marked emits for Markdown once raw HTML is escaped.
+            const ALLOWED_ATTRIBUTES = {
+                A: ["href", "title"],
+                BLOCKQUOTE: [],
+                BR: [],
+                CODE: ["class"],
+                DEL: [],
+                EM: [],
+                H1: [], H2: [], H3: [], H4: [], H5: [], H6: [],
+                HR: [],
+                INPUT: ["checked", "disabled", "type"],
+                LI: [],
+                OL: ["start"],
+                P: [],
+                PRE: [],
+                STRONG: [],
+                TABLE: [], THEAD: [], TBODY: [], TR: [],
+                TD: ["align"],
+                TH: ["align"],
+                UL: [],
+            };
+            const HTML_NS = "http://www.w3.org/1999/xhtml";
+
+            function prune(parent) {
+                for (const node of Array.from(parent.childNodes)) {
+                    if (node.nodeType === Node.TEXT_NODE) continue;
+                    const allowed =
+                        node.nodeType === Node.ELEMENT_NODE &&
+                        node.namespaceURI === HTML_NS &&
+                        Object.prototype.hasOwnProperty.call(ALLOWED_ATTRIBUTES, node.tagName)
+                            ? ALLOWED_ATTRIBUTES[node.tagName]
+                            : null;
+                    if (allowed === null) {
+                        node.remove(); // comments, foreign content, anything unexpected
+                        continue;
+                    }
+                    for (const attr of Array.from(node.attributes)) {
+                        const keep =
+                            allowed.includes(attr.name) &&
+                            (attr.name !== "href" || safeUrl(attr.value) !== null);
+                        if (!keep) node.removeAttribute(attr.name);
+                    }
+                    if (node.tagName === "INPUT" && node.getAttribute("type") !== "checkbox") {
+                        node.remove();
+                        continue;
+                    }
+                    prune(node);
+                }
+            }
+
+            let parser = null;
+
+            // Layer 1 only: the HTML string marked produces with the safe renderer.
+            function toHtml(markdown) {
+                if (parser === null) parser = new marked.Marked({ renderer });
+                return parser.parse(String(markdown ?? ""));
+            }
+
+            // Both layers: replaces target's children with the rendered Markdown.
+            function render(markdown, target) {
+                const template = target.ownerDocument.createElement("template");
+                template.innerHTML = toHtml(markdown);
+                prune(template.content);
+                target.replaceChildren(template.content);
+            }
+
+            return { escapeHtml, safeUrl, toHtml, render };
+        })();
+    </script>
 </head>
 
 <body>
@@ -583,14 +719,7 @@
             }, 2000);
         });
 
-        function escapeHtml(unsafe) {
-            return (unsafe || "").toString()
-                .replace(/&/g, "&amp;")
-                .replace(/</g, "&lt;")
-                .replace(/>/g, "&gt;")
-                .replace(/"/g, "&quot;")
-                .replace(/'/g, "&#039;");
-        }
+        const escapeHtml = window.AdeuMarkdown.escapeHtml;
 
         function showError(title, message, details = null) {
             let html = `
@@ -719,6 +848,10 @@
         }
 
         window.addEventListener("message", (event) => {
+            // Only the host, our parent frame, speaks the MCP Apps protocol: no
+            // other window that can reach this frame may inject a tool result.
+            // Mirrors PostMessageTransport in @modelcontextprotocol/ext-apps.
+            if (event.source !== window.parent) return;
             try {
                 if (!event.data || event.data.jsonrpc !== "2.0") return;
                 const msg = event.data;
@@ -758,7 +891,9 @@
                         currentFilePath = null;
                         openBtn.style.display = 'none';
                     }
-                    appDiv.innerHTML = marked.parse(rawMarkdownText);
+                    // Document text: only ever through the sanitising renderer,
+                    // never assigned to innerHTML straight from marked.
+                    window.AdeuMarkdown.render(rawMarkdownText, appDiv);
                     copyBtn.style.display = 'flex';
 
                     if (view.title) {

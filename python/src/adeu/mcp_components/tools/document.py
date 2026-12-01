@@ -56,10 +56,12 @@ from adeu.mcp_components._response_builders import (
     build_search_response,
 )
 from adeu.mcp_components.shared import (
+    APP_CALLABLE,
     MARKDOWN_UI_URI,
     MCP_ID_DISCOVERY_HINT,
     _not_found_error,
     add_timing_if_debug,
+    model_only_meta,
     read_file_bytes,
     save_stream,
 )
@@ -994,6 +996,7 @@ async def _process_document_batch_disk(
     ),
     tags={"docx"},
     annotations={"readOnlyHint": False},
+    meta=model_only_meta(),
 )
 async def diff_docx_files(
     original_path: Annotated[str, "Path to the base document."],
@@ -1117,6 +1120,7 @@ _create_diff_output = format_word_patch_diff
     ),
     tags={"docx"},
     annotations={"destructiveHint": True},
+    meta=model_only_meta(),
 )
 async def accept_all_changes(
     docx_path: Annotated[str, "Absolute path to the DOCX file."],
@@ -1211,6 +1215,7 @@ async def accept_all_changes(
     ),
     tags={"docx"},
     annotations={"destructiveHint": True},
+    meta=model_only_meta(),
 )
 async def apply_text_revision(
     file_path: Annotated[str, "Absolute path to the source DOCX file."],
@@ -1281,6 +1286,8 @@ async def apply_text_revision(
     description="Opens a Word document or template (.docx, .docm, .dotx, .dotm) in its native desktop application.",
     tags={"docx"},
     annotations={"openWorldHint": True},
+    # The markdown viewer's Open button calls this tool, so it stays app-callable.
+    meta={"ui": {"visibility": list(APP_CALLABLE)}},
 )
 async def open_local_file(
     file_path: Annotated[str, "Absolute path to the Word document or template to open."],
@@ -1434,7 +1441,7 @@ if sys.platform == "win32":
         annotations={"readOnlyHint": True},
         tags={"docx"},
         output_schema=READ_DOCX_OUTPUT_SCHEMA,
-        meta={"ui": {"resourceUri": MARKDOWN_UI_URI}},
+        meta=model_only_meta(resourceUri=MARKDOWN_UI_URI),
     )
     async def read_docx(
         ctx: Context,
@@ -1580,6 +1587,7 @@ if sys.platform == "win32":
         description=PROCESS_BATCH_COMMON_DESC + PROCESS_BATCH_WIN32_EXTRA + PROCESS_BATCH_OPERATIONS_DESC,
         tags={"docx"},
         annotations={"destructiveHint": True},
+        meta=model_only_meta(),
     )
     async def process_document_batch(
         ctx: Context,
@@ -1733,6 +1741,7 @@ if sys.platform == "win32":
                 "(e.g., w:ins, w:del, property changes). Essential for debugging the redline engine."
             ),
             annotations={"readOnlyHint": True},
+            meta=model_only_meta(),
         )
         async def debug_xml_diff(
             file_a: Annotated[str, "Absolute path to the first/baseline DOCX file."],
@@ -1810,6 +1819,7 @@ if sys.platform == "win32":
                 "Opens a DOCX file from disk into the live Microsoft Word application. "
                 "Essential for automated exploratory testing and ensuring Word has the document active."
             ),
+            meta=model_only_meta(),
         )
         async def open_word_document(
             file_path: Annotated[str, "Absolute path to the DOCX file to open in Word."],
@@ -1826,7 +1836,10 @@ if sys.platform == "win32":
             return add_timing_if_debug(start_time, res)
 
         @tool(
-            description="Saves the currently active Microsoft Word document to disk. Optionally closes it after saving."
+            description=(
+                "Saves the currently active Microsoft Word document to disk. Optionally closes it after saving."
+            ),
+            meta=model_only_meta(),
         )
         async def save_active_word_document(
             ctx: Context,
@@ -1856,7 +1869,7 @@ else:
         tags={"docx"},
         annotations={"readOnlyHint": True},
         output_schema=READ_DOCX_OUTPUT_SCHEMA,
-        meta={"ui": {"resourceUri": MARKDOWN_UI_URI}},
+        meta=model_only_meta(resourceUri=MARKDOWN_UI_URI),
     )
     async def read_docx(
         file_path: Annotated[str, "Absolute path to the DOCX file."],
@@ -1963,6 +1976,7 @@ else:
         description=PROCESS_BATCH_COMMON_DESC + PROCESS_BATCH_OPERATIONS_DESC,
         tags={"docx"},
         annotations={"destructiveHint": True},
+        meta=model_only_meta(),
     )
     async def process_document_batch(
         original_docx_path: Annotated[str, "Absolute path to the source file."],

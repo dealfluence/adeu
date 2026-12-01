@@ -12,6 +12,20 @@ from adeu.utils.files import write_output_bytes
 # Centralized MCP Configuration
 MARKDOWN_UI_URI = "ui://adeu/markdown-ui"
 
+# MCP Apps hosts let a UI iframe call any tool on its server whose
+# `_meta.ui.visibility` includes "app", which is the default when it is absent.
+# The markdown viewer renders document text, so script smuggled into it through
+# a .docx must not reach the tools that read or rewrite documents. The viewer's
+# only tools/call is `open_local_file` (its Open button), the one tool that
+# declares APP_CALLABLE. Mirrors modelOnlyMeta() in the node server.
+APP_CALLABLE: tuple[str, ...] = ("model", "app")
+
+
+def model_only_meta(**ui: Any) -> dict[str, Any]:
+    """Tool `meta` that hides the tool from MCP App UIs; `ui` adds fields such as resourceUri."""
+    return {"ui": {**ui, "visibility": ["model"]}}
+
+
 # MCP callers cannot run the CLI, so id-discovery advice inside engine errors
 # must point at the MCP tool instead (QA 2026-07-23 F11). Passed to
 # RedlineEngine(id_discovery_hint=...) by every MCP-surface engine construction.

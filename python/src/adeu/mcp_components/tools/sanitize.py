@@ -8,7 +8,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.tools import tool
 
 from adeu import path_policy
-from adeu.mcp_components.shared import add_timing_if_debug
+from adeu.mcp_components.shared import add_timing_if_debug, model_only_meta
 
 
 @tool(
@@ -21,6 +21,7 @@ from adeu.mcp_components.shared import add_timing_if_debug
         "(recomputes your delta against the original document)."
     ),
     annotations={"destructiveHint": True},
+    meta=model_only_meta(),
 )
 async def sanitize_docx(
     file_path: Annotated[str, "Absolute path to the DOCX file to sanitize."],

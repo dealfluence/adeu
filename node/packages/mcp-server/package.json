@@ -10,6 +10,7 @@
   },
   "devDependencies": {
     "@types/yauzl": "^3.4.0",
+    "jsdom": "^29.1.1",
     "typescript": "^7.0.2"
   },
   "scripts": {

@@ -381,6 +381,17 @@ const registerAppTool: typeof origRegisterAppTool = (
   return origRegisterAppTool(mcpServer, name, schema, handler);
 };
 
+// MCP Apps hosts let a UI iframe call any tool on its server whose
+// `_meta.ui.visibility` includes "app", which is the default when it is absent.
+// The markdown viewer renders document text, so script smuggled into it through
+// a .docx must not reach the tools that read or rewrite documents. The viewer's
+// only tools/call is `open_local_file` (its Open button), which only the Python
+// server provides, so every tool here is model-only. Mirrors model_only_meta()
+// in python/src/adeu/mcp_components/shared.py.
+function modelOnlyMeta(): { ui: { visibility: Array<"model" | "app"> } } {
+  return { ui: { visibility: ["model"] } };
+}
+
 // Common CSP allowing Google Fonts used by Adeu UI templates
 const UI_CSP = {
   connectDomains: ["https://fonts.googleapis.com", "https://fonts.gstatic.com"],
@@ -571,7 +582,7 @@ registerAppTool(
         ),
     }),
     outputSchema: READ_DOCX_OUTPUT_SCHEMA,
-    _meta: { ui: { resourceUri: MARKDOWN_UI_URI } },
+    _meta: { ui: { resourceUri: MARKDOWN_UI_URI, visibility: ["model"] } },
   },
   async (
     {
@@ -994,6 +1005,7 @@ server.registerTool(
   "process_document_batch",
   {
     description: PROCESS_BATCH_COMMON_DESC + PROCESS_BATCH_OPERATIONS_DESC,
+    _meta: modelOnlyMeta(),
     inputSchema: {
       reasoning: z
         .string()
@@ -1367,6 +1379,7 @@ server.registerTool(
       "that when the review conversation is still live. Either way the response reports how " +
       "many comments were deleted and names each one with its author, and comments whose " +
       "anchored text an accepted deletion consumes are removed regardless, exactly as Word does.",
+    _meta: modelOnlyMeta(),
     inputSchema: {
       reasoning: z
         .string()
@@ -1471,6 +1484,7 @@ server.registerTool(
   "diff_docx_files",
   {
     description: DIFF_DOCX_DESC,
+    _meta: modelOnlyMeta(),
     inputSchema: {
       reasoning: z
         .string()
@@ -1613,6 +1627,7 @@ server.registerTool(
   {
     description:
       "Prepares a document for external distribution or e-signature. Note: in this zero-dependency environment, protection_mode='encrypt' is unsupported and falls back to a native read-only lock; export_pdf and password are ignored.",
+    _meta: modelOnlyMeta(),
     inputSchema: {
       reasoning: z
         .string()
@@ -1727,6 +1742,7 @@ server.registerTool(
       "written to output_path: a diagnostic copy is kept at <name>.unverified.docx and the call " +
       "fails. output_path defaults to <name>_redlined.docx; an existing _redlined/_processed " +
       "artifact is revised in place.",
+    _meta: modelOnlyMeta(),
     inputSchema: {
       reasoning: z
         .string()
