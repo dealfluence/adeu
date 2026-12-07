@@ -47,7 +47,7 @@ dev = [
     { name = "hypothesis" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "mypy" },
-    { name = "ooxml-integrity", specifier = "==0.10.0" },
+    { name = "ooxml-integrity", specifier = "==0.13.0" },
     { name = "pytest", specifier = "<9.2" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
