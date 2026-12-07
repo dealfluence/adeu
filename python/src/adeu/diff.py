@@ -14,6 +14,8 @@ logger = structlog.get_logger(__name__)
 
 DiffEdit = Union[ModifyText, InsertTableRow, DeleteTableRow]
 
+PartRange = Tuple[int, int, str]  # (start, end, kind), as in ExtractStructure.part_ranges
+
 
 def _count_standalone_underscores(s: str) -> int:
     count = 0
@@ -927,6 +929,10 @@ def _drop_image_marker_hunks(edits: List[ModifyText], warnings: List[str]) -> Li
     return kept
 
 
+# Parts whose text is generated around note markers; it cannot be deleted as text.
+_NOTE_KINDS = ("footnotes", "endnotes")
+
+
 def _rows_are_plain(text: str, table: "TableGeometry") -> bool:
     """
     True when every projected row reads exactly as its cells joined by " | ".
@@ -1075,6 +1081,83 @@ def _row_ops_for_table(
     return ops
 
 
+def _pair_parts(
+    parts_o: List[PartRange], text_orig: str, parts_m: List[PartRange], text_mod: str
+) -> Tuple[List[Tuple[PartRange, Optional[PartRange]]], List[PartRange]]:
+    """
+    Pairs each part of the original with its counterpart of the same kind in
+    the modified document: ([(original, modified or None)], [modified-only]).
+
+    Parts of one kind pair in document order. When the counts differ, as many
+    as possible pair up, choosing the most similar texts - a first-page header
+    added in front of the running header must not shift the running header
+    onto it.
+    """
+    import difflib
+
+    counterpart: Dict[int, PartRange] = {}
+    paired_m: set = set()
+    for kind in dict.fromkeys(k for _s, _e, k in parts_o):
+        side_o = [p for p in parts_o if p[2] == kind]
+        side_m = [p for p in parts_m if p[2] == kind]
+        if len(side_o) == len(side_m):
+            matches = list(zip(side_o, side_m, strict=True))
+        else:
+            # Order-preserving alignment. Every pair scores 1 + similarity, so
+            # pairing more parts always beats pairing fewer, better ones.
+            n_o, n_m = len(side_o), len(side_m)
+            best = [[0.0] * (n_m + 1) for _ in range(n_o + 1)]
+            score = [
+                [
+                    1
+                    + difflib.SequenceMatcher(
+                        None, text_orig[a[0] : a[1]].split(), text_mod[b[0] : b[1]].split()
+                    ).ratio()
+                    for b in side_m
+                ]
+                for a in side_o
+            ]
+            for i in range(n_o - 1, -1, -1):
+                for j in range(n_m - 1, -1, -1):
+                    best[i][j] = max(best[i + 1][j], best[i][j + 1], score[i][j] + best[i + 1][j + 1])
+            matches = []
+            i = j = 0
+            while i < n_o and j < n_m:
+                if best[i][j] == score[i][j] + best[i + 1][j + 1]:
+                    matches.append((side_o[i], side_m[j]))
+                    i, j = i + 1, j + 1
+                elif best[i][j] == best[i + 1][j]:
+                    i += 1
+                else:
+                    j += 1
+        for a, b in matches:
+            counterpart[a[0]] = b
+            paired_m.add(b[0])
+    return [(p, counterpart.get(p[0])) for p in parts_o], [p for p in parts_m if p[0] not in paired_m]
+
+
+def _describe_parts(parts: List[PartRange]) -> str:
+    """Counts `parts` by kind, e.g. "1 header and 2 footers"."""
+    names = {"footnotes": "footnotes part", "endnotes": "endnotes part", "textbox": "text box"}
+    counted = []
+    for kind in dict.fromkeys(k for _s, _e, k in parts):
+        n = sum(1 for p in parts if p[2] == kind)
+        name = names.get(kind, kind)
+        counted.append(f"{n} {name if n == 1 else name + ('es' if name.endswith('x') else 's')}")
+    return " and ".join(counted)
+
+
+def _shift_pins(edits: List[ModifyText], offset: int) -> None:
+    """
+    Moves segment-relative pins to document offsets. Row edits are located by
+    their text and carry no pin: giving them one wrote the row over whatever
+    stood at the start of the segment, usually the document's title.
+    """
+    for e in edits:
+        if e._match_start_index is not None:
+            e._match_start_index += offset
+
+
 def generate_structured_edits(
     text_orig: str,
     struct_orig: "ExtractStructure",
@@ -1098,25 +1181,45 @@ def generate_structured_edits(
     warnings: List[str] = []
     edits: List[DiffEdit] = []
 
-    kinds_o = [k for s, e, k in struct_orig.part_ranges if e > s]
-    kinds_m = [k for s, e, k in struct_mod.part_ranges if e > s]
+    parts_o = [p for p in struct_orig.part_ranges if p[1] > p[0]]
+    parts_m = [p for p in struct_mod.part_ranges if p[1] > p[0]]
+    pairs, only_mod = _pair_parts(parts_o, text_orig, parts_m, text_mod)
+    only_orig = [a for a, b in pairs if b is None]
 
-    if kinds_o != kinds_m:
-        warnings.append(
-            f"The documents have different part layouts ({' + '.join(kinds_o) or 'none'} vs "
-            f"{' + '.join(kinds_m) or 'none'}); comparing flattened text instead. Header/footer "
-            "additions or removals cannot be expressed as text edits."
-        )
-        flat = _drop_image_marker_hunks(generate_edits_via_paragraph_alignment(text_orig, text_mod), warnings)
-        flat = _drop_marker_interior_hunks(flat, text_orig, warnings)
-        return list(make_edits_self_contained(flat, text_orig, part_ranges=struct_orig.part_ranges)), warnings
+    if not parts_o:
+        # Nothing to align or anchor to: the modified body is one insertion.
+        body = next((p for p in parts_m if p[2] == "body"), None)
+        if body is not None:
+            only_mod.remove(body)
+            edits.extend(generate_edits_via_paragraph_alignment("", text_mod[body[0] : body[1]]))
 
-    ranges_o = [(s, e) for s, e, k in struct_orig.part_ranges if e > s]
-    ranges_m = [(s, e) for s, e, k in struct_mod.part_ranges if e > s]
+    if only_orig or only_mod:
+        # A whole part cannot be added or removed as a tracked change. Parts
+        # only ever diff against their own kind: comparing the flattened text
+        # instead wrote headers into the body and the body into the footer.
+        kinds_o = " + ".join(k for _s, _e, k in parts_o) or "none"
+        kinds_m = " + ".join(k for _s, _e, k in parts_m) or "none"
+        notice = f"The documents have different part layouts ({kinds_o} vs {kinds_m})."
+        notes = [p for p in only_orig if p[2] in _NOTE_KINDS]
+        cleared = [p for p in only_orig if p[2] not in _NOTE_KINDS]
+        if cleared:
+            notice += f" Only in the original: {_describe_parts(cleared)}, marked as deleted text."
+        if notes:
+            notice += f" Only in the original and not included in the diff: {_describe_parts(notes)}."
+        if only_mod:
+            notice += (
+                f" Only in the modified document and not included in the diff: {_describe_parts(only_mod)}; "
+                "add that content manually in Word."
+            )
+        warnings.append(notice)
 
-    for (po_start, po_end), (pm_start, pm_end) in zip(ranges_o, ranges_m, strict=True):
+    for (po_start, po_end, kind), counterpart in pairs:
+        if counterpart is None and kind in _NOTE_KINDS:
+            continue
+        # A part with no counterpart diffs against nothing: its text is deleted.
+        pm_start, pm_end = counterpart[:2] if counterpart is not None else (0, 0)
         tables_o = [t for t in struct_orig.tables if po_start <= t.start and t.end <= po_end]
-        tables_m = [t for t in struct_mod.tables if pm_start <= t.start and t.end <= pm_end]
+        tables_m = [t for t in struct_mod.tables if pm_start <= t.start and t.end <= pm_end and pm_end > pm_start]
 
         tables_alignable = (
             len(tables_o) == len(tables_m)
@@ -1125,15 +1228,14 @@ def generate_structured_edits(
         )
         if len(tables_o) != len(tables_m):
             warnings.append(
-                f"A {kinds_o[ranges_o.index((po_start, po_end))]} part has {len(tables_o)} table(s) in the "
+                f"A {kind} part has {len(tables_o)} table(s) in the "
                 f"original but {len(tables_m)} in the modified document; its tables were compared as plain "
                 "text. Adding or removing whole tables is not supported via diff/apply."
             )
 
         if not tables_alignable:
             part_edits = generate_edits_via_paragraph_alignment(text_orig[po_start:po_end], text_mod[pm_start:pm_end])
-            for e in part_edits:
-                e._match_start_index = (e._match_start_index or 0) + po_start
+            _shift_pins(part_edits, po_start)
             edits.extend(part_edits)
             continue
 
@@ -1155,8 +1257,7 @@ def generate_structured_edits(
             seg_edits = generate_edits_via_paragraph_alignment(
                 text_orig[seg_o_start:seg_o_end], text_mod[seg_m_start:seg_m_end]
             )
-            for e in seg_edits:
-                e._match_start_index = (e._match_start_index or 0) + seg_o_start
+            _shift_pins(seg_edits, seg_o_start)
             edits.extend(seg_edits)
 
             if seg_idx < len(tables_o):

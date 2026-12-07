@@ -42,6 +42,7 @@ import {
   get_run_text,
   apply_formatting_to_segments,
   sync_alternate_content_fallbacks,
+  PAGE_BREAK_TOKEN,
 } from "./utils/docx.js";
 import { format_ambiguity_error } from "./markup.js";
 import {
@@ -492,10 +493,11 @@ export function validate_edit_strings(
     const t_text = edit.target_text || "";
     const n_text = edit.new_text ?? edit.value ?? "";
 
-    // VAL-CRIT-8: XML-illegal control characters (QA 2026-07-17 F11).
+    // VAL-CRIT-8: XML-illegal control characters (QA 2026-07-17 F11). A page
+    // break is the exception: it reads as U+000C and is written as w:br.
     const checked_fields: Array<[string, string]> = [
-      ["target_text", t_text],
-      ["new_text", n_text],
+      ["target_text", t_text.replaceAll(PAGE_BREAK_TOKEN, "")],
+      ["new_text", n_text.replaceAll(PAGE_BREAK_TOKEN, "")],
     ];
     const comment_problem = describe_invalid_comment(edit.comment);
     if (comment_problem) {
@@ -2802,6 +2804,27 @@ export class RedlineEngine {
   }
 
   /**
+   * Appends `text` to a w:r. A page break projects as U+000C, which XML cannot
+   * store, so it is written back as the w:br it came from.
+   */
+  private _append_run_text(run: Element, text: string) {
+    const xmlDoc = run.ownerDocument!;
+    const pieces = text.split(PAGE_BREAK_TOKEN);
+    pieces.forEach((piece, i) => {
+      if (i > 0) {
+        const br = xmlDoc.createElement("w:br");
+        br.setAttribute("w:type", "page");
+        run.appendChild(br);
+      }
+      if (piece || pieces.length === 1) {
+        const t = xmlDoc.createElement("w:t");
+        this._set_text_content(t, piece);
+        run.appendChild(t);
+      }
+    });
+  }
+
+  /**
    * Walks `element` to its XML root element. Word (and LibreOffice, which
    * refuses to LOAD such files) only supports comment ranges in the main
    * document story ("w:document") — never in headers, footers, footnotes or
@@ -3796,9 +3819,7 @@ export class RedlineEngine {
         }
       }
       this._apply_run_props(r, segProps, false);
-      const t = xmlDoc.createElement("w:t");
-      this._set_text_content(t, segText);
-      r.appendChild(t);
+      this._append_run_text(r, segText);
       ins.appendChild(r);
     }
     return ins;
@@ -8408,7 +8429,9 @@ export class RedlineEngine {
         while (cell_values.length < anchor_cols) cell_values.push("");
         cell_values = cell_values.slice(0, anchor_cols);
       }
-      for (const cellText of cell_values) {
+      for (const value of cell_values) {
+        // A page break has no meaning inside a cell, and U+000C cannot be stored.
+        const cellText = value.replaceAll(PAGE_BREAK_TOKEN, "");
         const tc = tr.ownerDocument!.createElement("w:tc");
         const p = tr.ownerDocument!.createElement("w:p");
         const r = tr.ownerDocument!.createElement("w:r");

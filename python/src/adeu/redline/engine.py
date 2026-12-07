@@ -51,6 +51,7 @@ from adeu.redline.gates import (
 )
 from adeu.redline.mapper import ANCHOR_MARKER_RE, DocumentMapper, TextSpan
 from adeu.utils.docx import (
+    PAGE_BREAK_TOKEN,
     QN_W_TXBXCONTENT,
     create_attribute,
     create_element,
@@ -332,8 +333,12 @@ def validate_edit_strings(
 
         # VAL-CRIT-8: XML-illegal control characters. These can never be
         # written into a DOCX (lxml refuses), so reject them here with a clean
-        # per-edit error instead of a raw lxml traceback at apply time.
-        checked_fields = [("target_text", t_text), ("new_text", n_text)]
+        # per-edit error instead of a raw lxml traceback at apply time. A page
+        # break is the exception: it reads as U+000C and is written as w:br.
+        checked_fields = [
+            ("target_text", t_text.replace(PAGE_BREAK_TOKEN, "")),
+            ("new_text", n_text.replace(PAGE_BREAK_TOKEN, "")),
+        ]
         comment_value = getattr(edit, "comment", None)
         if isinstance(comment_value, list):
             for entry_idx, entry in enumerate(comment_value):
@@ -1218,6 +1223,22 @@ class RedlineEngine:
         if text.strip() != text:
             create_attribute(element, "xml:space", "preserve")
 
+    def _append_run_text(self, run, text: str) -> None:
+        """
+        Appends `text` to a w:r. A page break projects as U+000C, which XML
+        cannot store, so it is written back as the w:br it came from.
+        """
+        pieces = text.split(PAGE_BREAK_TOKEN)
+        for i, piece in enumerate(pieces):
+            if i:
+                br = create_element("w:br")
+                create_attribute(br, "w:type", "page")
+                run.append(br)
+            if piece or len(pieces) == 1:
+                t = create_element("w:t")
+                self._set_text_content(t, piece)
+                run.append(t)
+
     def _parse_markdown_style(self, text: str) -> tuple[str, str | None]:
         """
         Detects if text starts with markdown header (e.g. '## Title') or list markers (e.g. '* ', '1. ').
@@ -1549,9 +1570,7 @@ class RedlineEngine:
                         if len(rPr_clone) > 0 or len(rPr_clone.attrib) > 0:
                             new_run.append(rPr_clone)
                     self._apply_run_props(new_run, eff_props, suppress_inherited=suppress_inherited)
-                    t = create_element("w:t")
-                    self._set_text_content(t, seg_text)
-                    new_run.append(t)
+                    self._append_run_text(new_run, seg_text)
                     cell_ins.append(new_run)
                 if len(cell_ins) > 0:
                     p.append(cell_ins)
@@ -1684,9 +1703,7 @@ class RedlineEngine:
 
                     self._apply_run_props(new_run, seg_props, suppress_inherited=suppress_inherited)
 
-                    t = create_element("w:t")
-                    self._set_text_content(t, seg_text)
-                    new_run.append(t)
+                    self._append_run_text(new_run, seg_text)
                     new_ins.append(new_run)
 
                 new_p.append(new_ins)
@@ -1750,9 +1767,7 @@ class RedlineEngine:
                         if anchor_run and anchor_run._element.rPr is not None:
                             new_run.append(deepcopy(anchor_run._element.rPr))
                         self._apply_run_props(new_run, seg_props, suppress_inherited=suppress_inherited)
-                        t = create_element("w:t")
-                        self._set_text_content(t, seg_text)
-                        new_run.append(t)
+                        self._append_run_text(new_run, seg_text)
                         new_ins.append(new_run)
                     new_p.append(new_ins)
                     body.insert(p_index + offset, new_p)
@@ -1939,9 +1954,7 @@ class RedlineEngine:
 
                     self._apply_run_props(new_run, seg_props, suppress_inherited=suppress_inherited)
 
-                    t = create_element("w:t")
-                    self._set_text_content(t, seg_text)
-                    new_run.append(t)
+                    self._append_run_text(new_run, seg_text)
                     new_ins.append(new_run)
 
                 new_p.append(new_ins)
@@ -2062,9 +2075,7 @@ class RedlineEngine:
         for seg_text, seg_props in self._parse_inline_markdown(new_clean):
             new_run = create_element("w:r")
             self._apply_run_props(new_run, seg_props, suppress_inherited=False)
-            t = create_element("w:t")
-            self._set_text_content(t, seg_text)
-            new_run.append(t)
+            self._append_run_text(new_run, seg_text)
             new_ins.append(new_run)
         new_p.append(new_ins)
 
@@ -2345,9 +2356,7 @@ class RedlineEngine:
                     run.append(rPr_clone)
             self._apply_run_props(run, seg_props, suppress_inherited=suppress_inherited)
 
-            t = create_element("w:t")
-            self._set_text_content(t, seg_text)
-            run.append(t)
+            self._append_run_text(run, seg_text)
             ins.append(run)
 
         if len(ins) == 0:
@@ -5167,7 +5176,8 @@ class RedlineEngine:
         new_row = _Row(new_row_el, table)
         for i, cell_text in enumerate(edit.cells):
             if i < len(new_row.cells):
-                new_row.cells[i].text = cell_text
+                # A page break has no meaning inside a cell, and U+000C cannot be stored.
+                new_row.cells[i].text = cell_text.replace(PAGE_BREAK_TOKEN, "")
 
         # Inject tracked change info (reserved id: F20 ascending pre-assignment)
         trPr = new_row_el.get_or_add_trPr()

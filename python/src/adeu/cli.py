@@ -1317,7 +1317,9 @@ def handle_diff(args):
 
         eff_author = (getattr(args, "author", None) or "").strip() or _default_author()
         try:
-            data, applied = apply_comparison_edits(args.original.read_bytes(), edits, eff_author)
+            # A text file carries no formatting or parts to check the redline against.
+            modified = args.modified.read_bytes() if args.modified.suffix.lower() == ".docx" else None
+            data, applied = apply_comparison_edits(args.original.read_bytes(), edits, eff_author, modified=modified)
         except ComparisonError as e:
             _cli_error("unsupported", str(e), errors=e.details)
         _write_output_or_exit(args.output, data)

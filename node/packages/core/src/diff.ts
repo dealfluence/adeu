@@ -898,7 +898,7 @@ export function generate_edits_via_paragraph_alignment(
   return _split_cross_paragraph_hunks(edits);
 }
 
-const _IMAGE_MARKER_RE = /!\[[^\]]*\]\(docx-image:[^)]*\)/g;
+export const _IMAGE_MARKER_RE = /!\[[^\]]*\]\(docx-image:[^)]*\)/g;
 
 /**
  * Removes generated edits whose image-marker multisets differ between
@@ -1177,6 +1177,104 @@ function _row_ops_for_table(
   return ops;
 }
 
+export type PartRange = [start: number, end: number, kind: string];
+
+/** Parts whose text is generated around note markers; it cannot be deleted as text. */
+const NOTE_KINDS = new Set(["footnotes", "endnotes"]);
+
+/**
+ * Pairs each part of the original with its counterpart of the same kind in
+ * the modified document: { pairs: [original, modified or null], only_mod }.
+ *
+ * Parts of one kind pair in document order. When the counts differ, as many
+ * as possible pair up, choosing the most similar texts - a first-page header
+ * added in front of the running header must not shift the running header onto
+ * it. Python twin: _pair_parts in diff.py.
+ */
+function _pair_parts(
+  parts_o: PartRange[],
+  text_orig: string,
+  parts_m: PartRange[],
+  text_mod: string,
+): { pairs: [PartRange, PartRange | null][]; only_mod: PartRange[] } {
+  const counterpart = new Map<PartRange, PartRange>();
+  const paired_m = new Set<PartRange>();
+  for (const kind of new Set(parts_o.map((p) => p[2]))) {
+    const side_o = parts_o.filter((p) => p[2] === kind);
+    const side_m = parts_m.filter((p) => p[2] === kind);
+    const [n_o, n_m] = [side_o.length, side_m.length];
+    let matches: [PartRange, PartRange][] = [];
+    if (n_o === n_m) {
+      matches = side_o.map((p, k) => [p, side_m[k]]);
+    } else {
+      // Order-preserving alignment. Every pair scores 1 + similarity, so
+      // pairing more parts always beats pairing fewer, better ones.
+      const score = side_o.map((a) =>
+        side_m.map(
+          (b) =>
+            1 +
+            _word_similarity_ratio(
+              text_orig.substring(a[0], a[1]),
+              text_mod.substring(b[0], b[1]),
+            ),
+        ),
+      );
+      const best = Array.from({ length: n_o + 1 }, () => new Array<number>(n_m + 1).fill(0));
+      for (let i = n_o - 1; i >= 0; i--) {
+        for (let j = n_m - 1; j >= 0; j--) {
+          best[i][j] = Math.max(best[i + 1][j], best[i][j + 1], score[i][j] + best[i + 1][j + 1]);
+        }
+      }
+      for (let i = 0, j = 0; i < n_o && j < n_m; ) {
+        if (best[i][j] === score[i][j] + best[i + 1][j + 1]) {
+          matches.push([side_o[i++], side_m[j++]]);
+        } else if (best[i][j] === best[i + 1][j]) {
+          i++;
+        } else {
+          j++;
+        }
+      }
+    }
+    for (const [a, b] of matches) {
+      counterpart.set(a, b);
+      paired_m.add(b);
+    }
+  }
+  return {
+    pairs: parts_o.map((p) => [p, counterpart.get(p) ?? null]),
+    only_mod: parts_m.filter((p) => !paired_m.has(p)),
+  };
+}
+
+/** Counts `parts` by kind, e.g. "1 header and 2 footers". */
+function _describe_parts(parts: PartRange[]): string {
+  const names: Record<string, string> = {
+    footnotes: "footnotes part",
+    endnotes: "endnotes part",
+    textbox: "text box",
+  };
+  return [...new Set(parts.map((p) => p[2]))]
+    .map((kind) => {
+      const n = parts.filter((p) => p[2] === kind).length;
+      const name = names[kind] ?? kind;
+      return `${n} ${n === 1 ? name : name + (name.endsWith("x") ? "es" : "s")}`;
+    })
+    .join(" and ");
+}
+
+/**
+ * Moves segment-relative pins to document offsets. Row edits are located by
+ * their text and carry no pin: giving them one wrote the row over whatever
+ * stood at the start of the segment, usually the document's title.
+ */
+function _shift_pins(edits: ModifyText[], offset: number): void {
+  for (const e of edits) {
+    if (e._match_start_index !== undefined && e._match_start_index !== null) {
+      e._match_start_index += offset;
+    }
+  }
+}
+
 /**
  * DOCX-to-DOCX diff over projections extracted with return_structure=true.
  *
@@ -1203,46 +1301,56 @@ export function generate_structured_edits(
   const warnings: string[] = [];
   const edits: DiffEdit[] = [];
 
-  const kinds_o = struct_orig.part_ranges
-    .filter(([s, e]) => e > s)
-    .map(([, , k]) => k);
-  const kinds_m = struct_mod.part_ranges
-    .filter(([s, e]) => e > s)
-    .map(([, , k]) => k);
+  const parts_o = struct_orig.part_ranges.filter(([s, e]) => e > s) as PartRange[];
+  const parts_m = struct_mod.part_ranges.filter(([s, e]) => e > s) as PartRange[];
+  const paired = _pair_parts(parts_o, text_orig, parts_m, text_mod);
+  const only_orig = paired.pairs.filter(([, m]) => m === null).map(([o]) => o);
+  let only_mod = paired.only_mod;
 
-  if (JSON.stringify(kinds_o) !== JSON.stringify(kinds_m)) {
-    warnings.push(
-      `The documents have different part layouts (${kinds_o.join(" + ") || "none"} vs ` +
-        `${kinds_m.join(" + ") || "none"}); comparing flattened text instead. Header/footer ` +
-        "additions or removals cannot be expressed as text edits.",
-    );
-    const flat = _drop_marker_interior_hunks(
-      _drop_image_marker_hunks(
-        generate_edits_via_paragraph_alignment(text_orig, text_mod),
-        warnings,
-      ),
-      text_orig,
-      warnings,
-    );
-    return { edits: [...flat], warnings };
+  if (parts_o.length === 0) {
+    // Nothing to align or anchor to: the modified body is one insertion.
+    const body = parts_m.find((p) => p[2] === "body");
+    if (body) {
+      only_mod = only_mod.filter((p) => p !== body);
+      edits.push(
+        ...generate_edits_via_paragraph_alignment("", text_mod.substring(body[0], body[1])),
+      );
+    }
   }
 
-  const ranges_o = struct_orig.part_ranges
-    .filter(([s, e]) => e > s)
-    .map(([s, e]) => [s, e] as [number, number]);
-  const ranges_m = struct_mod.part_ranges
-    .filter(([s, e]) => e > s)
-    .map(([s, e]) => [s, e] as [number, number]);
+  if (only_orig.length > 0 || only_mod.length > 0) {
+    // A whole part cannot be added or removed as a tracked change. Parts only
+    // ever diff against their own kind: comparing the flattened text instead
+    // wrote headers into the body and the body into the footer.
+    const kinds_o = parts_o.map((p) => p[2]).join(" + ") || "none";
+    const kinds_m = parts_m.map((p) => p[2]).join(" + ") || "none";
+    let notice = `The documents have different part layouts (${kinds_o} vs ${kinds_m}).`;
+    const notes = only_orig.filter((p) => NOTE_KINDS.has(p[2]));
+    const cleared = only_orig.filter((p) => !NOTE_KINDS.has(p[2]));
+    if (cleared.length > 0) {
+      notice += ` Only in the original: ${_describe_parts(cleared)}, marked as deleted text.`;
+    }
+    if (notes.length > 0) {
+      notice += ` Only in the original and not included in the diff: ${_describe_parts(notes)}.`;
+    }
+    if (only_mod.length > 0) {
+      notice +=
+        ` Only in the modified document and not included in the diff: ${_describe_parts(only_mod)}; ` +
+        "add that content manually in Word.";
+    }
+    warnings.push(notice);
+  }
 
-  for (let p = 0; p < ranges_o.length; p++) {
-    const [po_start, po_end] = ranges_o[p];
-    const [pm_start, pm_end] = ranges_m[p];
+  for (const [[po_start, po_end, kind], counterpart] of paired.pairs) {
+    if (counterpart === null && NOTE_KINDS.has(kind)) continue;
+    // A part with no counterpart diffs against nothing: its text is deleted.
+    const [pm_start, pm_end] = counterpart ?? [0, 0];
 
     const tables_o = struct_orig.tables.filter(
       (t) => po_start <= t.start && t.end <= po_end,
     );
     const tables_m = struct_mod.tables.filter(
-      (t) => pm_start <= t.start && t.end <= pm_end,
+      (t) => pm_start <= t.start && t.end <= pm_end && pm_end > pm_start,
     );
 
     const tables_alignable =
@@ -1251,7 +1359,7 @@ export function generate_structured_edits(
       tables_m.every((t) => _rows_are_plain(text_mod, t));
     if (tables_o.length !== tables_m.length) {
       warnings.push(
-        `A ${kinds_o[p]} part has ${tables_o.length} table(s) in the ` +
+        `A ${kind} part has ${tables_o.length} table(s) in the ` +
           `original but ${tables_m.length} in the modified document; its tables were compared as plain ` +
           "text. Adding or removing whole tables is not supported via diff/apply.",
       );
@@ -1262,9 +1370,7 @@ export function generate_structured_edits(
         text_orig.substring(po_start, po_end),
         text_mod.substring(pm_start, pm_end),
       );
-      for (const e of part_edits) {
-        e._match_start_index = (e._match_start_index || 0) + po_start;
-      }
+      _shift_pins(part_edits, po_start);
       edits.push(...part_edits);
       continue;
     }
@@ -1294,9 +1400,7 @@ export function generate_structured_edits(
         text_orig.substring(seg_o_start, seg_o_end),
         text_mod.substring(seg_m_start, seg_m_end),
       );
-      for (const e of seg_edits) {
-        e._match_start_index = (e._match_start_index || 0) + seg_o_start;
-      }
+      _shift_pins(seg_edits, seg_o_start);
       edits.push(...seg_edits);
 
       if (seg_idx < tables_o.length) {
