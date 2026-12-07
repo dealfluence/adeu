@@ -6,7 +6,7 @@ compatibility: Requires either the Adeu MCP server (preferred — Node `@adeu/mc
 metadata:
   homepage: https://adeu.ai
   repository: https://github.com/dealfluence/adeu
-  version: "4.2.1"
+  version: "4.2.2"
 ---
 
 # Adeu — Tracked-Changes Redlining for .docx

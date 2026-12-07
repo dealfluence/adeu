@@ -1,6 +1,6 @@
 {
   "name": "@adeu/mcp-server",
-  "version": "4.2.1",
+  "version": "4.2.2",
   "description": "",
   "mcpName": "ai.adeu/adeu",
   "main": "./dist/index.js",
@@ -35,7 +35,7 @@
   "license": "MIT",
   "type": "module",
   "dependencies": {
-    "@adeu/core": "^4.2.1",
+    "@adeu/core": "^4.2.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@modelcontextprotocol/ext-apps": "^1.7.4",
     "yauzl": "^3.4.0",
