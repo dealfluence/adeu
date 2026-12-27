@@ -36,7 +36,7 @@
   "type": "module",
   "dependencies": {
     "@adeu/core": "^4.2.2",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@modelcontextprotocol/ext-apps": "^1.7.4",
     "yauzl": "^3.4.0",
     "zod": "4.6.7"
