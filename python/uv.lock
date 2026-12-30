@@ -69,7 +69,7 @@ dev = [
     { name = "hypothesis" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "mypy" },
-    { name = "ooxml-integrity", specifier = "==0.13.0" },
+    { name = "ooxml-integrity", specifier = "==0.17.0" },
     { name = "pytest", specifier = "<9.2" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
@@ -1313,14 +1313,14 @@ wheels = [
 
 [[package]]
 name = "ooxml-integrity"
-version = "0.13.0"
+version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "lxml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5b/a3/8c9c0880ba7db25b81a69bc3e9ff5498512725047136ec518f3263bbcf90/ooxml_integrity-0.13.0.tar.gz", hash = "sha256:5c568abe82ac80a9823e77d37ce5ff765bd8e46906fff333358fe9cbcf6812c8", size = 1844616, upload-time = "2026-12-03T04:55:38.264Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3c/06/2bfa212a8f639acdef601956ee4a0d0e34af0824913ac489dabda5445cf2/ooxml_integrity-0.17.0.tar.gz", hash = "sha256:e4665559abbe4a1a8bc4a4f66ff78e245107803c4274b5674d2d902ea32cce1b", size = 2254948, upload-time = "2026-12-30T07:27:21.667Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/76/4e/1dfc4396616b05073b5cafef197a45f4c924b06b6906c23e909c05423d62/ooxml_integrity-0.13.0-py3-none-any.whl", hash = "sha256:9342bee2cafae8c2aa599e7f1711c9cf0f1e598013e1e827054774eb19a5cca3", size = 207794, upload-time = "2026-12-03T04:55:36.822Z" },
+    { url = "https://files.pythonhosted.org/packages/12/52/803a3e3f8b43dec97cbba79fdc87109e88a82f3f465d0fa88a14687f8eca/ooxml_integrity-0.17.0-py3-none-any.whl", hash = "sha256:90c61b3abfc6da39c39ff0841316e1823a8fd97f0776e850fc1996b3e1504c0d", size = 302179, upload-time = "2026-12-30T07:27:20.131Z" },
 ]
 
 [[package]]
